@@ -1,0 +1,37 @@
+name: monitor-versions
+
+on:
+  schedule:
+    # Monday 09:00 UTC
+    - cron: "0 9 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Probe upstream versions
+        id: probe
+        run: |
+          set -euo pipefail
+          python3 scripts/monitor-versions.py > versions.out.json
+          cat versions.out.json
+          {
+            echo 'versions<<EOF'
+            cat versions.out.json
+            echo EOF
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Open or update tracking issues
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSIONS_JSON: ${{ steps.probe.outputs.versions }}
+        run: |
+          set -euo pipefail
+          python3 scripts/monitor-create-issues.py <<< "$VERSIONS_JSON"
