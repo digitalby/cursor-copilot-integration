@@ -39,13 +39,46 @@ patch_engine() {
   local vsix="$1"
   local patched="$2"
   local target_version="$3"
-  python3 - "$vsix" "$patched" "$target_version" <<'PY'
+  local ext_id="$4"
+  python3 - "$vsix" "$patched" "$target_version" "$ext_id" <<'PY'
+from __future__ import annotations
 import json, re, sys, zipfile
 
-src, dst, target = sys.argv[1], sys.argv[2], sys.argv[3]
-# Signature-related files invalidate the signature the moment we touch the
-# archive, so we drop them. Cursor does not enforce VSIX signatures.
+src, dst, target, ext_id = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
 STRIP_PREFIXES = (".signature.p7s", ".signature.manifest", ".signature.sig")
+
+# Cursor's product.json has a per-extension allowlist of proposed APIs it
+# understands. The Copilot Chat VSIX declares more proposals than Cursor's
+# older VS Code base knows about, so the extension scanner rejects the whole
+# extension on load. Intersecting keeps the proposals Cursor supports
+# (crucially including chatStatusItem, which powers the status bar cat icon)
+# and drops only the ones Cursor's base does not know.
+PRODUCT_JSON = "/Applications/Cursor.app/Contents/Resources/app/product.json"
+allowed: set[str] = set()
+try:
+    with open(PRODUCT_JSON) as f:
+        product = json.load(f)
+    raw_map = product.get("extensionEnabledApiProposals", {})
+    ci_map = {k.lower(): v for k, v in raw_map.items()}
+    allowed = set(ci_map.get(ext_id.lower(), []))
+except (FileNotFoundError, json.JSONDecodeError):
+    allowed = set()
+
+def intersect_proposals(declared: list[str]) -> list[str]:
+    if not allowed:
+        return []
+    # Strip version suffixes: the VSIX declares versioned proposals (e.g.
+    # chatParticipantAdditions@3) whose versions may be newer than Cursor's
+    # bundled base implements. Cursor's allowlist is unversioned, so we pass
+    # through the base names and let Cursor apply its own default version.
+    out: list[str] = []
+    seen: set[str] = set()
+    for p in declared:
+        base = p.split("@", 1)[0]
+        if base in allowed and base not in seen:
+            out.append(base)
+            seen.add(base)
+    return out
 
 with zipfile.ZipFile(src, "r") as zin, zipfile.ZipFile(dst, "w", zipfile.ZIP_DEFLATED) as zout:
     for item in zin.infolist():
@@ -56,11 +89,20 @@ with zipfile.ZipFile(src, "r") as zin, zipfile.ZipFile(dst, "w", zipfile.ZIP_DEF
         if name == "extension/package.json":
             obj = json.loads(data)
             obj.setdefault("engines", {})["vscode"] = f"^{target}"
-            # Proposed APIs on Copilot Chat reference VS Code 1.115+ internals
-            # that Cursor's older base does not know about, so the extension
-            # scanner rejects the whole extension. Dropping the declaration
-            # disables the proposed-API surface but lets the rest load.
-            obj.pop("enabledApiProposals", None)
+            declared = obj.get("enabledApiProposals")
+            if declared:
+                kept = intersect_proposals(declared)
+                if kept:
+                    obj["enabledApiProposals"] = kept
+                else:
+                    obj.pop("enabledApiProposals", None)
+                dropped = [p for p in declared if p not in kept]
+                if dropped:
+                    print(
+                        f"patching {ext_id}: kept {len(kept)} proposed APIs, "
+                        f"dropped {len(dropped)} unknown to Cursor",
+                        file=sys.stderr,
+                    )
             data = json.dumps(obj, indent=2).encode("utf-8")
         elif name == "extension.vsixmanifest":
             text = data.decode("utf-8")
@@ -114,7 +156,7 @@ install_with_retry() {
   echo "Engine mismatch, patching VSIX to ^${CURSOR_VSCODE_VERSION} and retrying"
   cleanup_stale_extension "$ext_id"
   local patched="${vsix%.vsix}.patched.vsix"
-  patch_engine "$vsix" "$patched" "$CURSOR_VSCODE_VERSION"
+  patch_engine "$vsix" "$patched" "$CURSOR_VSCODE_VERSION" "$ext_id"
   "$CURSOR_BIN" --install-extension "$patched"
 }
 

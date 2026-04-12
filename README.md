@@ -29,12 +29,21 @@ pulls the latest VSIX directly from GitHub's own gallery CDN each time it runs.
    newer VS Code engine than Cursor bundles. The installer detects this,
    rewrites `engines.vscode` in `extension/package.json`, rewrites the
    `Microsoft.VisualStudio.Code.Engine` property in `extension.vsixmanifest`,
-   drops the signature files, and strips `enabledApiProposals` from
-   `package.json` (Copilot Chat declares roughly 60 proposed APIs targeting
-   VS Code 1.115+ that Cursor's older base rejects on scan). The rest of the
-   extension loads fine, but any feature that depends on those proposed APIs
-   (newer chat hooks, agent session workspace, etc.) will be inert until
-   Cursor catches up to a newer VS Code base.
+   and drops the signature files so the patched archive still loads.
+4. **Proposed APIs are intersected with Cursor's own allowlist.** Cursor's
+   `product.json` has an explicit `extensionEnabledApiProposals` map with a
+   per-extension list of proposed VS Code APIs it understands. For
+   `GitHub.copilot-chat` that list currently holds 41 APIs, including
+   `chatStatusItem` (the status bar cat icon). Copilot Chat's VSIX declares
+   around 60 proposed APIs, many versioned (`chatParticipantAdditions@3`,
+   `chatDebug@4`, etc.) against bleeding-edge VS Code 1.115+ internals.
+   The installer intersects the two sets, strips version suffixes so Cursor
+   uses its own default version for each proposal, and writes the result back.
+   Whatever Cursor knows about stays enabled; the rest is dropped. Features
+   that depend on the dropped proposals (agent session workspace, chat debug
+   hooks, language model thinking parts, etc.) are inert until a future
+   Cursor release adds them to its allowlist, at which point rerunning
+   `scripts/update-copilot.sh` picks them up automatically.
 4. **Updates are manual.** Run `scripts/update-copilot.sh` whenever you want
    the latest. Cursor will not auto-update sideloaded extensions because they
    are not in its marketplace.
@@ -56,9 +65,35 @@ Then restart Cursor, open the Command Palette, run
 
 | Script | Purpose |
 |---|---|
-| `scripts/install-copilot.sh` | Download latest VSIX for `GitHub.copilot` and `GitHub.copilot-chat`, install into Cursor, patch engine version on failure. |
+| `scripts/install-copilot.sh` | Download latest VSIX for `GitHub.copilot` and `GitHub.copilot-chat`, install into Cursor, patch engine version and proposed APIs on failure. |
 | `scripts/update-copilot.sh` | Idempotent re-run of the installer. Safe to run anytime. |
 | `scripts/uninstall-copilot.sh` | Remove both extensions from Cursor. |
+| `scripts/doctor.sh` | Local health check: Cursor CLI, bundled VS Code version, extensions installed, engine compat, proposed-API allowlist state (including `chatStatusItem`), and upstream drift. Exits non-zero on failure so you can wire it into launchd or a shell alias. |
+| `scripts/monitor-versions.py` | Probe upstream for latest Copilot, Copilot Chat, and Cursor versions. Used by the GitHub Actions weekly monitor and by `doctor.sh`. |
+
+## When to repatch
+
+- **Cursor app updates (3.0.16 → 3.x.y)**: usually nothing to do. The
+  extension files live in `~/.cursor/extensions/` which Cursor does not touch
+  on app update, and the patched `engines.vscode` satisfies any newer VS Code
+  base. The weekly monitor opens an issue on each new Cursor release so you
+  can re-run `doctor.sh` and (optionally) `update-copilot.sh` to pick up any
+  new proposed APIs that Cursor just started supporting.
+- **Copilot or Copilot Chat VSIX releases**: re-run `scripts/update-copilot.sh`.
+  Cursor does not auto-update sideloaded extensions. The monitor workflow
+  opens an issue per upstream version so you notice without having to check.
+- **Full Cursor reinstall from scratch** (wiping `~/.cursor/`): re-run the
+  installer. Not needed on ordinary app updates.
+
+## Automated monitoring
+
+`.github/workflows/monitor-versions.yml` runs every Monday at 09:00 UTC (and
+on demand via `workflow_dispatch`). It probes the VS Code Marketplace query
+API for `GitHub.copilot` and `GitHub.copilot-chat`, and Cursor's update
+endpoint for `darwin-arm64` and `darwin-x64`, then opens one issue per new
+version with the label `upstream`. Dedup is by exact title, so rerunning is
+idempotent. Closing an issue means "I reviewed this version"; the next real
+version bump fires a new issue automatically.
 
 All scripts use `set -euo pipefail`, pinned VSIX sources, and no interactive
 prompts.
