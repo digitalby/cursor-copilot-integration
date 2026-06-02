@@ -28,6 +28,16 @@ jobs:
             echo EOF
           } >> "$GITHUB_OUTPUT"
 
+      - name: Ensure labels exist
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          gh label create "action-needed" --color "d73a4a" \
+            --description "Requires you (or Claude) to run/verify something. Your real todo list." --force
+          gh label create "upstream" --color "BFD4F2" \
+            --description "Upstream version tracking" --force
+
       - name: Open or update tracking issues
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

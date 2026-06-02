@@ -91,9 +91,12 @@ Then restart Cursor, open the Command Palette, run
 on demand via `workflow_dispatch`). It probes the VS Code Marketplace query
 API for `GitHub.copilot` and `GitHub.copilot-chat`, and Cursor's update
 endpoint for `darwin-arm64` and `darwin-x64`, then opens one issue per new
-version with the label `upstream`. Dedup is by exact title, so rerunning is
-idempotent. Closing an issue means "I reviewed this version"; the next real
-version bump fires a new issue automatically.
+version, labelled `upstream` + `action-needed` (a new version is a real todo:
+run the installer and verify). Dedup is by exact title, so rerunning is
+idempotent. When a newer version is detected the monitor auto-closes any
+still-open `upstream:` tracker for the same component that is strictly older,
+so the list never piles up versions nobody is going to verify. At steady state
+there is at most one open tracker per component: the newest.
 
 All scripts use `set -euo pipefail`, pinned VSIX sources, and no interactive
 prompts.
